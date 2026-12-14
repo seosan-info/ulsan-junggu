@@ -199,7 +199,34 @@ def _extract_array(src: str, varname: str):
 
 def load_data(repo: Path) -> dict:
     src = (repo / "index.html").read_text(encoding="utf-8")
-    data = _extract_object(src)
+    data = None
+    ddir = repo / "data"
+    if (ddir / "core.json").is_file() or (ddir / "places.json").is_file():
+        data = {}
+        for fn in ("core.json", "deals.json", "places.json", "events.json", "kids.json", "meta.json"):
+            f = ddir / fn
+            if not f.is_file():
+                continue
+            obj = json.loads(f.read_text(encoding="utf-8"))
+            if fn == "places.json":
+                data["places"] = obj
+            elif fn == "deals.json":
+                data["deals"] = obj
+            elif isinstance(obj, list):
+                data[fn[: -len(".json")]] = obj
+            else:
+                data.update(obj)
+        # kids-1.json / kids-2.json 처럼 나눠 담은 나들이 파일 병합
+        kids_files = sorted(p for p in ddir.glob("kids*.json") if p.name != "kids.json")
+        if kids_files:
+            kids = list(data.get("kids") or [])
+            for f in kids_files:
+                obj = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(obj, list):
+                    kids.extend(obj)
+            data["kids"] = kids
+    if not data:
+        data = _extract_object(src)
     # 병의원 데이터가 별도 파일로 분리된 사이트(iksan, jeongeup 등) 병합
     for m in re.finditer(r'<script src="([^"]*data-[^"]+\.js)"', src):
         f = repo / m.group(1)
@@ -283,6 +310,13 @@ BAND_LABEL = OrderedDict(
         ("3h", "차로 2시간 ~ 3시간"),
     ]
 )
+
+# 나들이 거리 상한 — 수도권·광역시는 2시간, 지방 시·군은 3시간 (2026-12-14 기준)
+TRIP_MAX_H = 2
+TRIP_RANGE = "2시간 안" if TRIP_MAX_H == 2 else "3시간 안"
+TRIP_RANGE_LEAD = "1시간·2시간" if TRIP_MAX_H == 2 else "1시간·2시간·3시간"
+if TRIP_MAX_H == 2:
+    BAND_LABEL.pop("3h", None)
 
 
 def load_routes_json(repo: Path):
@@ -843,7 +877,7 @@ def build_guide_home(site: Site, tabs: list):
     total = sum(site.tabs[k] for k in ("hospital", "mart", "sports", "kids", "trip"))
     body = [f'<ul class="sum">']
     body.append(f'<li>병의원·약국 <b>{fmt(site.tabs["hospital"])}곳</b> · 마트·편의 <b>{fmt(site.tabs["mart"])}곳</b> · 운동·체육 <b>{fmt(site.tabs["sports"])}곳</b> · 놀이터·키즈 <b>{fmt(site.tabs["kids"])}곳</b></li>')
-    body.append(f'<li>아이 나들이 <b>{fmt(site.tabs["trip"])}곳</b> (차로 3시간 안) · 축제·공연·전시 <b>{fmt(site.tabs["event"])}건</b> · 할인 브랜드 <b>{fmt(site.tabs["deal"])}개</b></li>')
+    body.append(f'<li>아이 나들이 <b>{fmt(site.tabs["trip"])}곳</b> (차로 {TRIP_RANGE}) · 축제·공연·전시 <b>{fmt(site.tabs["event"])}건</b> · 할인 브랜드 <b>{fmt(site.tabs["deal"])}개</b></li>')
     body.append("</ul>")
     body.append(f'<p class="note">사이트에 수록된 장소·행사 <b>{fmt(total)}곳</b>을 주제별로 나눠 정리했습니다. 목록을 누르면 이름·주소·전화·영업시간까지 한 번에 볼 수 있습니다.</p>')
     body.append("<h2>주제별 목록</h2>")
@@ -956,7 +990,7 @@ TAB_INTRO = {
     "mart": "{label} 마트·편의점·생활용품 매장",
     "sports": "{label} 헬스·요가·골프·태권도·공공체육 시설",
     "kids": "{label} 근린공원·놀이터·키즈카페",
-    "trip": "{label}에서 차로 3시간 안 아이 나들이",
+    "trip": "{label}에서 차로 " + TRIP_RANGE + " 아이 나들이",
     "event": "{label} 근처 축제·공연·전시 일정",
     "deal": "{label} 매장에서 쓸 수 있는 할인·이벤트",
     "bus": "{label} 시내버스·시외버스 시간표",
@@ -1044,11 +1078,13 @@ def build_kids_page(site: Site, tabs: list):
 def build_trip_page(site: Site, tabs: list):
     path = "guide/trip/"
     items = site.kids
-    title = f"{site.label} 아이랑 갈만한곳 — 무료 나들이·실내 체험 {fmt(len(items))}곳 (차로 3시간 안) | {site.label} 생활정보"
-    desc = (f"{site.label} 아이랑 갈 만한 곳 {fmt(len(items))}곳 — 기준점에서 차로 3시간 안. "
-            f"1시간 이내 {fmt(len([k for k in items if k.get('band')=='1h']))}곳, 1~2시간 {fmt(len([k for k in items if k.get('band')=='2h']))}곳, 2~3시간 {fmt(len([k for k in items if k.get('band')=='3h']))}곳을 권역별로 정리했습니다.")
-    h1 = f"{site.label}에서 차로 3시간 안 아이 나들이 {fmt(len(items))}곳"
-    lead = f"{site.label}을 기준으로 차로 1시간·2시간·3시간 안에 닿는 아이 나들이 장소 {fmt(len(items))}곳입니다. 요금과 운영시간, 실내·야외 여부를 함께 적었습니다."
+    title = f"{site.label} 아이랑 갈만한곳 — 무료 나들이·실내 체험 {fmt(len(items))}곳 (차로 {TRIP_RANGE}) | {site.label} 생활정보"
+    desc = (f"{site.label} 아이랑 갈 만한 곳 {fmt(len(items))}곳 — 기준점에서 차로 {TRIP_RANGE}. "
+            f"1시간 이내 {fmt(len([k for k in items if k.get('band')=='1h']))}곳, 1~2시간 {fmt(len([k for k in items if k.get('band')=='2h']))}곳"
+            + (f", 2~3시간 {fmt(len([k for k in items if k.get('band')=='3h']))}곳" if TRIP_MAX_H == 3 else "")
+            + "을 권역별로 정리했습니다.")
+    h1 = f"{site.label}에서 차로 {TRIP_RANGE} 아이 나들이 {fmt(len(items))}곳"
+    lead = f"{site.label}을 기준으로 차로 {TRIP_RANGE_LEAD} 안에 닿는 아이 나들이 장소 {fmt(len(items))}곳입니다. 요금과 운영시간, 실내·야외 여부를 함께 적었습니다."
     body = []
     for band, blabel in BAND_LABEL.items():
         arr = [k for k in items if k.get("band") == band]
